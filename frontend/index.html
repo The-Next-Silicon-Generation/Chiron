@@ -108,12 +108,12 @@ h2{font-size:15px;font-weight:500;color:var(--mute);margin-bottom:10px}
       <rect class="body" x="108" y="126" width="24" height="18" rx="4"/>
       <circle class="body" cx="120" cy="70" r="58"/>
       <ellipse class="z" data-k="spo2" cx="120" cy="72" rx="40" ry="32"/>
-      <rect class="z" data-k="rr" x="70" y="142" width="100" height="62" rx="14"/>
-      <rect class="z" data-k="urine" x="70" y="208" width="100" height="56" rx="14"/>
+      <rect class="z" data-k="resp" x="70" y="142" width="100" height="62" rx="14"/>
+      <rect class="z" data-k="temp" x="70" y="208" width="100" height="56" rx="14"/>
       <circle class="z" data-k="hr" cx="104" cy="174" r="17"/>
       <text x="104" y="180" text-anchor="middle" font-size="18" fill="#eaf3ff" pointer-events="none">♥</text>
-      <rect class="z" data-k="bv" x="78" y="270" width="38" height="108" rx="16"/>
-      <rect class="z" data-k="bv" x="124" y="270" width="38" height="108" rx="16"/>
+      <rect class="z" data-k="sbp" x="78" y="270" width="38" height="108" rx="16"/>
+      <rect class="z" data-k="sbp" x="124" y="270" width="38" height="108" rx="16"/>
     </svg>
     <div class="cap" id="cap">Toca una zona del astronauta para ver su gráfica.</div>
   </section>
@@ -133,42 +133,54 @@ h2{font-size:15px;font-weight:500;color:var(--mute);margin-bottom:10px}
 <script>
 /* ============ CONFIGURACIÓN ============
    ?mode=ws | mock   &url=...
-   Transporte en vivo: solo WebSocket (CONV §1). "mock" = demo sin red (no contacta al backend).
-   Formato esperado del backend (un objeto o un arreglo de objetos):
-   { "astronaut_id":"A-01", "name":"Ares", "ts":1731700000000,
-     "vitals":{ "spo2":97, "hr":74, "rr":16, "urine":52, "bv":98 },
-     "ml":{ "triage":"green|amber|red", "label":"texto del modelo", "prob":0.91,
-            "flags":{ "spo2":"green", "hr":"amber" } } }      <- "ml" es opcional
-   Si llega "ml.triage" manda el modelo; si no, se calcula con los rangos de VARS. */
+   Transporte en vivo: solo WebSocket (CONV §1). Por defecto se conecta al mismo origen
+   (ws[s]://<host>/ws/dashboard), que nginx reenvía al backend; ?url= lo reemplaza.
+   "mock" = demo sin red, solo con ?mode=mock explícito (no contacta al backend).
+   Contrato: docs/api/websockets.md §2 (backend → frontend). Un objeto por lectura, o un
+   arreglo de objetos (snapshot al conectar):
+   { "astronaut_id":"A-01", "name":"Ares", "ts":1731672000000,              <- ts en ms
+     "vitals":{ "hr":72, "spo2":98, "sbp":118, "resp":14, "temp":36.7 },     <- vitales ausentes se omiten
+     "ml":{ "triage":"green|amber|red", "label":"Rangos normales|Vigilancia|Atención inmediata",
+            "prob":0.83|null, "flags":{ "hr":"amber", "spo2":"green", ... },
+            "level":0|1|2, "level_name":"...", "source":"ml|news2", "mode":"ml|safe",
+            "status":"prediction|warming_up|skipped|error|unavailable|low_confidence",
+            "model_version":"gru_v1"|null, "news2":{ "total":1, "per_vital":{...} },
+            "shock_index":0.61|null } }                                     <- "ml" es opcional
+   Si llega "ml.triage" manda el backend; si no, se calcula con los rangos de VARS. */
 const Q = new URLSearchParams(location.search);
 const CONFIG = {
   mode: Q.get('mode') || 'ws',
-  url: Q.get('url') || 'ws://localhost:8080/ws/vitals',
+  url: Q.get('url') || `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/dashboard`,
   window: 60,          // puntos visibles por gráfica
   staleMs: 5000        // sin datos => "Sin señal"
 };
 
-/* ============ VARIABLES Y RANGOS (g = verde, a = ámbar, fuera = rojo) ============ */
+/* ============ VARIABLES Y RANGOS ============
+   g = verde, a = ámbar, fuera = rojo. Intervalos (mín, máx]: límite superior inclusivo, igual que
+   las bandas NEWS2 del backend (docs/api/websockets.md §2.3). Verde = puntuación NEWS2 0,
+   ámbar = 1–2, rojo = 3. Solo es respaldo: el backend envía ml.flags por vital.
+   d = decimales a mostrar. TODO(clinical review): rangos derivados de NEWS2 RCP escala 1 (H7). */
 const VARS = [
-  {k:'spo2',  name:'SpO₂',                unit:'%',         g:[95,100], a:[90,100], min:80, max:100, zone:'cabeza'},
-  {k:'hr',    name:'Frecuencia cardiaca', unit:'lpm',       g:[60,100], a:[50,120], min:30, max:160, zone:'corazón'},
-  {k:'rr',    name:'Frecuencia respiratoria', unit:'rpm',   g:[12,20],  a:[8,24],   min:4,  max:34,  zone:'tórax'},
-  {k:'urine', name:'Uresis (volumen)',    unit:'mL/h',      g:[30,100], a:[15,150], min:0,  max:200, zone:'riñón / abdomen'},
-  {k:'bv',    name:'Volumen sanguíneo',   unit:'% del basal', g:[90,110], a:[80,120], min:60, max:130, zone:'piernas / circulación'}
+  {k:'hr',   name:'Frecuencia cardiaca',     unit:'lpm',  g:[50,90],   a:[40,130],  min:30, max:160, d:0, zone:'corazón'},
+  {k:'spo2', name:'SpO₂',                    unit:'%',    g:[95,100],  a:[91,100],  min:80, max:100, d:0, zone:'cabeza'},
+  {k:'sbp',  name:'Presión sistólica',       unit:'mmHg', g:[110,219], a:[90,219],  min:60, max:230, d:0, zone:'piernas / circulación'},
+  {k:'resp', name:'Frecuencia respiratoria', unit:'rpm',  g:[11,20],   a:[8,24],    min:4,  max:34,  d:0, zone:'tórax'},
+  {k:'temp', name:'Temperatura',             unit:'°C',   g:[36,38],   a:[35,45],   min:33, max:41,  d:1, zone:'tronco / abdomen'}
 ];
 const COL = {green:'#3ddc97', amber:'#ffb938', red:'#ff5d6c'};
 const RANK = {green:0, amber:1, red:2};
-const LABEL = {green:'VERDE · rangos normales', amber:'ÁMBAR · vigilar', red:'ROJO · atención inmediata'};
+const LABEL = {green:'Rangos normales', amber:'Vigilancia', red:'Atención inmediata'};   // CONV §5
+// TODO(clinical review): textos orientativos pendientes de revisión clínica (H7).
 const MSG = { // [bajo, alto] → [ámbar, rojo]
-  spo2:[[ 'Saturación algo baja: posible hipoventilación leve, esfuerzo o menos oxígeno en traje/cabina.','Hipoxemia marcada: riesgo de hipoxia. Revisar suministro de O₂, vía aérea y ventilación.']],
   hr:[['Pulso algo bajo: posible fatiga, relajación profunda o efecto de fármacos.','Bradicardia importante: riesgo de bajo gasto cardiaco. Valorar de inmediato.'],
       ['Pulso elevado: posible esfuerzo, estrés, dolor o deshidratación leve.','Taquicardia marcada: posible hipovolemia, arritmia o estrés severo.']],
-  rr:[['Respiración lenta: posible sedación o fatiga.','Respiración muy lenta: riesgo de hipoventilación y exceso de CO₂.'],
-      ['Respiración acelerada: posible esfuerzo, ansiedad o aumento de CO₂.','Respiración muy acelerada: posible falla respiratoria, CO₂ alto o acidosis.']],
-  urine:[['Orina baja: posible deshidratación o menor flujo a los riñones.','Orina casi nula: riesgo de hipovolemia o daño renal. Revisar hidratación.'],
-         ['Orina alta: posible exceso de líquidos o redistribución de fluidos por microgravedad.','Orina muy alta: riesgo de deshidratación y pérdida de electrolitos.']],
-  bv:[['Volumen algo bajo: posible deshidratación o redistribución de fluidos.','Pérdida importante de volumen: posible hemorragia o hipovolemia severa. Atención inmediata.'],
-      ['Volumen algo alto: posible sobrecarga de líquidos o redistribución de fluidos.','Volumen muy alto: posible sobrecarga de volumen (hipervolemia). Valorar de inmediato.']]
+  spo2:[['Saturación algo baja: posible hipoventilación leve, esfuerzo o menos oxígeno en traje/cabina.','Hipoxemia marcada: riesgo de hipoxia. Revisar suministro de O₂, vía aérea y ventilación.']],
+  sbp:[['Presión algo baja: posible deshidratación, redistribución de fluidos o intolerancia ortostática.','Hipotensión marcada: riesgo de shock o hipoperfusión. Valorar de inmediato.'],
+       ['Presión elevada: posible estrés, dolor o esfuerzo.','Hipertensión severa: riesgo de daño en órganos. Valorar de inmediato.']],
+  resp:[['Respiración lenta: posible sedación o fatiga.','Respiración muy lenta: riesgo de hipoventilación y exceso de CO₂.'],
+        ['Respiración acelerada: posible esfuerzo, ansiedad o aumento de CO₂.','Respiración muy acelerada: posible falla respiratoria, CO₂ alto o acidosis.']],
+  temp:[['Temperatura algo baja: posible exposición al frío o falla de la regulación térmica del traje.','Hipotermia: riesgo de arritmias y deterioro. Revisar el control térmico de inmediato.'],
+        ['Fiebre: posible infección o sobrecalentamiento del traje/cabina.','Fiebre alta: posible infección grave o golpe de calor. Valorar de inmediato.']]
 };
 
 /* ============ ESTADO ============ */
@@ -176,11 +188,12 @@ const $ = s => document.querySelector(s);
 const S = {crew:new Map(), sel:null, vk:'spo2', open:false, last:0};
 let dirty = false;
 
-const rate = (v,x) => (x>=v.g[0] && x<=v.g[1]) ? 'green' : (x>=v.a[0] && x<=v.a[1]) ? 'amber' : 'red';
+const inR = (r,x) => x>r[0] && x<=r[1];                             // (mín, máx]
+const rate = (v,x) => inR(v.g,x) ? 'green' : inR(v.a,x) ? 'amber' : 'red';
 const isTri = s => Object.prototype.hasOwnProperty.call(RANK, s);   // green/amber/red
 const worst = st => Object.values(st).reduce((w,s) => RANK[s]>RANK[w] ? s : w, 'green');
 const esc = t => String(t).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-const fmt = x => x==null ? '--' : Math.round(x);
+const fmt = (x,d=0) => x==null ? '--' : Number(x).toFixed(d);
 
 /* ============ ENTRADA DE DATOS (única puerta) ============ */
 function ingest(m){
@@ -199,7 +212,9 @@ function ingest(m){
   const ml = m.ml && typeof m.ml === 'object' && !Array.isArray(m.ml) ? m.ml : null;
   const flags = ml && ml.flags && typeof ml.flags === 'object' && !Array.isArray(ml.flags) ? ml.flags : {};
   VARS.forEach(v => {
-    const x = Number(m.vitals[v.k]);
+    const raw = m.vitals[v.k];
+    if(raw==null) return;                                  // vital ausente (el backend lo omite)
+    const x = Number(raw);
     if(!isFinite(x)) return;
     const arr = a.s[v.k]; arr.push(x); if(arr.length > CONFIG.window) arr.shift();
     a.last[v.k] = x;
@@ -218,7 +233,10 @@ function openWS(){
   setConn('wait','Conectando…');
   const w = new WebSocket(CONFIG.url);
   w.onopen = () => { retry = 0; setConn('ok','En vivo · WebSocket'); };
-  w.onmessage = e => { try{ ingest(JSON.parse(e.data)); }catch(_){} };
+  w.onmessage = e => {
+    if($('#conn').dataset.s !== 'ok') setConn('ok','En vivo · WebSocket');   // vuelve tras "Sin señal"
+    try{ ingest(JSON.parse(e.data)); }catch(_){}
+  };
   w.onclose = () => { setConn('bad','Reconectando…'); setTimeout(openWS, Math.min(15000, 500*2**retry++)); };
 }
 function mock(){
@@ -228,8 +246,8 @@ function mock(){
     crew.forEach(([id,name],i) => {
       const r = () => Math.random()-.5, st = Math.max(0, Math.sin((t+i*40)/45)) * i;
       ingest({astronaut_id:id, name, ts, vitals:{
-        spo2:Math.min(100, 98 - st*5.5 + r()*1.2), hr:72 + st*34 + r()*5, rr:16 + st*7 + r()*1.5,
-        urine:Math.max(0, 55 - st*30 + r()*6), bv:99 - st*14 + r()*1.2 }});
+        hr:72 + st*34 + r()*5, spo2:Math.min(100, 98 - st*5.5 + r()*1.2), sbp:118 - st*24 + r()*4,
+        resp:15 + st*7 + r()*1.5, temp:36.7 + st*0.9 + r()*0.2 }});
     });
   };
   for(let i=0;i<30;i++) tick(Date.now()-(30-i)*1000);
@@ -259,7 +277,7 @@ function buildCards(){
       const back = Math.round((1-f)*(CONFIG.window-1)), idx = arr.length-1-back;
       if(idx<0) return;
       ref[k].cur.setAttribute('x1', f*W); ref[k].cur.setAttribute('x2', f*W); ref[k].cur.style.opacity = 1;
-      ref[k].hv.textContent = fmt(arr[idx]) + ' · hace ' + back + ' s';
+      ref[k].hv.textContent = fmt(arr[idx], VARS.find(v => v.k===k).d) + ' · hace ' + back + ' s';
     };
     svg.onpointermove = move;
     svg.onpointerleave = () => { ref[k].cur.style.opacity = 0; ref[k].hv.textContent = ''; };
@@ -285,7 +303,7 @@ function render(){
   VARS.forEach(v => {
     const r = ref[v.k], arr = a.s[v.k], col = COL[a.st[v.k]||'green'];
     r.c.style.setProperty('--c', col); r.c.classList.toggle('sel', v.k===S.vk);
-    r.val.textContent = fmt(a.last[v.k]);
+    r.val.textContent = fmt(a.last[v.k], v.d);
     const n = arr.length, pts = arr.map((x,i) => [W-(n-1-i)*W/(CONFIG.window-1), yOf(v,x)]);
     const d = pts.map((p,i) => (i?'L':'M')+p[0].toFixed(1)+' '+p[1].toFixed(1)).join(' ');
     r.line.setAttribute('d', d);
@@ -298,7 +316,7 @@ function render(){
     z.style.setProperty('--c', COL[s]); z.classList.toggle('red', s==='red'); z.classList.toggle('sel', k===S.vk);
   });
   const sv = VARS.find(v => v.k===S.vk);
-  $('#cap').innerHTML = `<b>${sv.name}</b><br>${fmt(a.last[S.vk])} ${sv.unit} · zona: ${sv.zone}`;
+  $('#cap').innerHTML = `<b>${sv.name}</b><br>${fmt(a.last[S.vk], sv.d)} ${sv.unit} · zona: ${sv.zone}`;
   classify(a);
 }
 
@@ -307,12 +325,13 @@ function findings(a){
   VARS.forEach(v => {
     const s = a.st[v.k], x = a.last[v.k];
     if(!s || s==='green') return;
-    const dir = x < v.g[0] ? 0 : 1, set = MSG[v.k][dir] || MSG[v.k][0];
-    out.push({s, t:`<b>${v.name} ${fmt(x)} ${v.unit}.</b> ${set[s==='amber'?0:1]}`});
+    const dir = x <= v.g[0] ? 0 : 1, set = MSG[v.k][dir] || MSG[v.k][0];
+    out.push({s, t:`<b>${v.name} ${fmt(x, v.d)} ${v.unit}.</b> ${set[s==='amber'?0:1]}`});
   });
   const L = a.last, st = a.st;
-  if(L.hr>100 && L.bv<90) out.push({s:'red', t:'<b>Pulso alto + volumen bajo.</b> Patrón compatible con hipovolemia o sangrado.'});
-  if(st.spo2!=='green' && L.rr>20) out.push({s:'red', t:'<b>SpO₂ baja + respiración acelerada.</b> Patrón de compromiso respiratorio.'});
+  // Patrones combinados. TODO(clinical review): umbrales y textos (H7).
+  if(L.hr>100 && L.sbp<100) out.push({s:'red', t:'<b>Pulso alto + presión baja.</b> Patrón de shock (índice de choque elevado): posible hipovolemia o sangrado.'});
+  if(st.spo2 && st.spo2!=='green' && L.resp>20) out.push({s:'red', t:'<b>SpO₂ baja + respiración acelerada.</b> Patrón de compromiso respiratorio.'});
   return out;
 }
 function classify(a){
@@ -321,7 +340,10 @@ function classify(a){
   if(!S.open) return;
   const f = findings(a), ml = a.ml;
   $('#desc').innerHTML = `<h3>${LABEL[a.tri]}</h3>` +
-    (ml && ml.label ? `<p>Modelo: ${esc(ml.label)}${ml.prob!=null ? ' (confianza '+Math.round(ml.prob*100)+'%)' : ''}</p>` : '') +
+    (ml && ml.label ? `<p>Backend: ${esc(ml.label)}${ml.prob!=null ? ' (confianza '+Math.round(ml.prob*100)+'%)' : ''}` +
+      (ml.source ? ` · fuente ${ml.source==='ml' ? 'modelo ML' : 'NEWS2'}` : '') +
+      (ml.news2 && ml.news2.total!=null ? ` · NEWS2 ${esc(ml.news2.total)}` : '') +
+      (ml.mode==='safe' ? ' · modo seguro (sin ML)' : '') + '</p>' : '') +
     (f.length ? '<ul>'+f.map(i => `<li style="--c:${COL[i.s]}"><i></i>${i.t}</li>`).join('')+'</ul>'
               : '<p>Todos los signos de ' + esc(a.name) + ' están dentro de rangos normales. Sin hallazgos que atender.</p>') +
     '<p class="note">Orientativo. No sustituye la valoración del equipo médico.</p>';
@@ -338,6 +360,8 @@ setInterval(() => {
 
 /* ============ INICIO ============ */
 buildCards();
+/* Solo modos propios (hasOwnProperty): ?mode=toString, ?mode=__proto__, etc. usan ws (D33). */
+if(!Object.prototype.hasOwnProperty.call({mock:1, ws:1}, CONFIG.mode)) CONFIG.mode = 'ws';
 ({mock, ws:openWS}[CONFIG.mode] || openWS)();
 </script>
 </body>

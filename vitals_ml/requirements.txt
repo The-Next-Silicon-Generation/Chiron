@@ -1,0 +1,6 @@
+# Runtime dependencies. torch is installed separately (CPU-only wheel), see Dockerfile.
+numpy==2.5.3
+fastapi==0.163.1
+uvicorn[standard]==0.54.0
+pydantic==2.13.5
+websockets==17.4

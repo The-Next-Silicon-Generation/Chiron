@@ -1,0 +1,14 @@
+# Ruff config for the backend (app/), backend tests (tests/) and stack scripts (scripts/).
+# vitals_ml/ keeps its own [tool.ruff] in vitals_ml/pyproject.toml (ruff uses the closest config).
+line-length = 110
+target-version = "py313"
+extend-exclude = [".venv", "vitals_ml/.venv", "vitals_ml/models", "frontend", "harness"]
+
+[lint]
+select = ["E", "F", "W", "B", "S"]
+# B008: FastAPI dependency defaults (Depends/Query) in signatures.
+ignore = ["B008"]
+
+[lint.per-file-ignores]
+# pytest uses bare asserts (S101); tests invoke known local hooks via subprocess (S603).
+"tests/**" = ["S101", "S603"]

@@ -1,39 +1,81 @@
+# Chiron stack: frontend (nginx, 8080) -> backend (FastAPI, 8001) -> vitals_ml (GRU, 8002 internal).
+# Works with Docker Compose v2 and podman-compose. Every variable has a default, so the stack
+# starts without a .env file; `cp .env.example .env` to override (documented there).
+# Images are tagged for GHCR (see the container-creation skill); IMAGE_TAG defaults to latest.
+
 services:
 
-  chiron:
+  frontend:
+    image: ghcr.io/the-next-silicon-generation/chiron-frontend:${IMAGE_TAG:-latest}
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      BACKEND_UPSTREAM: ${BACKEND_UPSTREAM:-backend:8001}
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    networks:
+      - chiron-network
+
+  backend:
     image: ghcr.io/the-next-silicon-generation/chiron:${IMAGE_TAG:-latest}
     build:
       context: .
       dockerfile: Dockerfile
     restart: unless-stopped
     ports:
-      - "8080:8080"
+      # Astronaut data stream (/ws/vitals), REST and dashboard websocket; no auth (H6, risk T000 F39).
+      - "8001:8001"
     environment:
-      - AUTOGLUON_SERVICE_URL=http://autogluon:8001
+      DB_PATH: ${DB_PATH:-/data/chiron.db}
+      ML_URL: ${ML_URL:-ws://vitals_ml:8002/ws}
+      ML_TOKEN: ${ML_TOKEN:-}
+      ML_TIMEOUT_S: ${ML_TIMEOUT_S:-2}
+      ML_PING_INTERVAL_S: ${ML_PING_INTERVAL_S:-10}
+      ML_RECONNECT_MAX_S: ${ML_RECONNECT_MAX_S:-15}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    volumes:
+      - chiron-data:/data
     depends_on:
-      autogluon:
+      vitals_ml:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/health', timeout=3)"]
-      interval: 30s
-      timeout: 5s
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
       retries: 3
       start_period: 10s
     networks:
       - chiron-network
 
-  autogluon:
+  vitals_ml:
     image: ghcr.io/the-next-silicon-generation/chiron-ml:${IMAGE_TAG:-latest}
     build:
-      context: ./ml_worker
+      context: ./vitals_ml
       dockerfile: Dockerfile
     restart: unless-stopped
-    volumes:
-      - ./trained_model:/app/AutogluonModels:ro
+    # Internal only: reachable by the backend on the compose network, not published.
+    expose:
+      - "8002"
+    environment:
+      ML_PORT: "8002"
+      ML_INCLUDE_FORECAST: "false"
+      ML_TOKEN: ${ML_TOKEN:-}
+      ML_MAX_SESSIONS: ${ML_MAX_SESSIONS:-50}
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8001/health', timeout=3)"]
-      interval: 30s
-      timeout: 5s
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
       retries: 3
       start_period: 30s
     networks:
@@ -42,3 +84,6 @@ services:
 networks:
   chiron-network:
     driver: bridge
+
+volumes:
+  chiron-data:

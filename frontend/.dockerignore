@@ -1,0 +1,5 @@
+# Build context of the frontend image: only the served page and the nginx template.
+# api.js, the CSS files and the "x. js" files are not loaded by index.html (D8 Q8).
+*
+!index.html
+!nginx.conf.template

@@ -1,0 +1,357 @@
+openapi: 3.1.0
+info:
+  title: Chiron backend-core REST API
+  version: 1.0.0
+  description: |
+    REST contract of the Chiron backend (T001). Websocket contracts
+    (`/ws/vitals` ingest, `/ws/dashboard` push) are in `docs/api/websockets.md`.
+
+    - Served on port 8001 (H6: REST, ingest and dashboard on 8001, no authentication; risk T000 F39).
+      The frontend reaches it same-origin through the nginx proxy on 8080.
+    - Vitals follow the CLAUDE.md glossary: `hr` (bpm), `spo2` (%), `sbp` (mmHg),
+      `resp` (breaths/min), `temp` (°C).
+    - Times in responses are epoch **milliseconds** (`ts`, `last_seen`, `updated_at`).
+    - Every error response uses the standard `Error` body.
+servers:
+  - url: http://localhost:8001
+
+tags:
+  - name: health
+  - name: crew
+
+paths:
+  /health:
+    get:
+      tags: [health]
+      summary: Liveness probe
+      description: The process is up. Never touches the database or the ML service.
+      operationId: health
+      responses:
+        "200":
+          description: Alive
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Health"}
+
+  /ready:
+    get:
+      tags: [health]
+      summary: Readiness probe
+      description: |
+        200 whenever the database answers, also in safe mode (ML unavailable → NEWS2 only, `mode: safe`).
+        503 `db_unavailable` only when the database check fails.
+      operationId: ready
+      responses:
+        "200":
+          description: Ready
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Ready"}
+              examples:
+                ml:
+                  value: {status: ok, mode: ml, checks: {db: ok, ml: ok}, model_version: gru_v1}
+                safe:
+                  value: {status: ok, mode: safe, checks: {db: ok, ml: unavailable}, model_version: null}
+        "503":
+          description: Database unavailable (`db_unavailable`); `details.checks` has the per-check state.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+              example:
+                error:
+                  code: db_unavailable
+                  message: database unavailable
+                  details: {checks: {db: error, ml: unavailable}}
+
+  /api/v1/crew:
+    get:
+      tags: [crew]
+      summary: List known astronauts
+      operationId: listCrew
+      responses:
+        "200":
+          description: Every astronaut ever seen (ingest) or given a baseline, ordered by id.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: "#/components/schemas/CrewMember"}
+        "500": {$ref: "#/components/responses/InternalError"}
+
+  /api/v1/crew/{astronaut_id}/latest:
+    get:
+      tags: [crew]
+      summary: Latest triaged reading of one astronaut
+      operationId: getLatest
+      parameters:
+        - $ref: "#/components/parameters/AstronautId"
+      responses:
+        "200":
+          description: Same shape as one `/ws/dashboard` message.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/DashboardMessage"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "422": {$ref: "#/components/responses/InvalidId"}
+        "500": {$ref: "#/components/responses/InternalError"}
+
+  /api/v1/crew/{astronaut_id}/history:
+    get:
+      tags: [crew]
+      summary: Recent triaged readings of one astronaut
+      operationId: getHistory
+      parameters:
+        - $ref: "#/components/parameters/AstronautId"
+        - name: limit
+          in: query
+          required: false
+          description: Number of most recent readings to return.
+          schema: {type: integer, minimum: 1, maximum: 1000, default: 100}
+      responses:
+        "200":
+          description: The last `limit` readings, **oldest first** (chart order). Empty array if none.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: "#/components/schemas/DashboardMessage"}
+        "404":
+          description: Unknown astronaut (`not_found`). A known astronaut without triaged readings gets `200 []`.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "422":
+          description: "`invalid_id` (bad path id) or `validation_error` (bad `limit`)."
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "500": {$ref: "#/components/responses/InternalError"}
+
+  /api/v1/crew/{astronaut_id}/baseline:
+    put:
+      tags: [crew]
+      summary: Set the flight-surgeon baseline of one astronaut
+      description: |
+        Stores the personal baseline (glossary "Baseline", set by the flight surgeon) **first**, then
+        forwards it to the ML service as `set_baseline` (vitals_ml/CONTRACT.md). Stored baselines are
+        re-sent after every ML (re)connect. An unknown astronaut is created (name = id). All five vitals
+        are required.
+
+        `applied_to_ml` is `true` only when the ML service acknowledged the `set_baseline`. It is `false`
+        (still 200: the baseline is stored) when the ML service is disconnected (safe mode), when the
+        ML connection is still handshaking (the baseline is queued and sent when the handshake
+        completes, D21), on an ML reply timeout, or when the ML service replies with an `error`.
+        In every `false` case the stored baseline reaches the ML service on the next (re)connect.
+      operationId: putBaseline
+      parameters:
+        - $ref: "#/components/parameters/AstronautId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/Baseline"}
+            example: {hr: 65, spo2: 98, sbp: 112, resp: 14, temp: 36.8}
+      responses:
+        "200":
+          description: Baseline stored.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/BaselineOut"}
+              example:
+                astronaut_id: A-01
+                baseline: {hr: 65, spo2: 98, sbp: 112, resp: 14, temp: 36.8}
+                updated_at: 1731672000000
+                applied_to_ml: true
+        "422":
+          description: "`invalid_id` (bad path id) or `validation_error` (bad body: missing/unknown/out-of-range vital)."
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "500": {$ref: "#/components/responses/InternalError"}
+
+components:
+  parameters:
+    AstronautId:
+      name: astronaut_id
+      in: path
+      required: true
+      description: Astronaut id. Anything not matching the pattern → 422 `invalid_id`.
+      schema: {$ref: "#/components/schemas/AstronautId"}
+
+  responses:
+    NotFound:
+      description: Unknown astronaut, or no triaged reading yet (`not_found`).
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    InvalidId:
+      description: Path id does not match the id pattern (`invalid_id`).
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    InternalError:
+      description: Unhandled error (`internal_error`); logged server side, no stack trace in the body.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+
+  schemas:
+    AstronautId:
+      type: string
+      pattern: "^[A-Za-z0-9_\\-]{1,64}$"
+      example: A-01
+
+    Error:
+      type: object
+      description: |
+        Standard error body. `code` values: `invalid_id` (422), `validation_error` (422),
+        `not_found` (404), `method_not_allowed` (405), `db_unavailable` (503), `internal_error` (500),
+        `http_error` (any other framework HTTP error). For 422, `details` is a list of
+        `{loc: [str], msg: str, type: str}`.
+      required: [error]
+      additionalProperties: false
+      properties:
+        error:
+          type: object
+          required: [code, message, details]
+          additionalProperties: false
+          properties:
+            code: {type: string}
+            message: {type: string}
+            details: {description: "Extra context or null."}
+
+    Health:
+      type: object
+      required: [status]
+      additionalProperties: false
+      properties:
+        status: {type: string, const: ok}
+
+    Ready:
+      type: object
+      required: [status, mode, checks, model_version]
+      additionalProperties: false
+      properties:
+        status: {type: string, const: ok}
+        mode:
+          type: string
+          enum: [ml, safe]
+          description: "`ml` when the ML websocket is connected, `safe` (NEWS2 only) otherwise."
+        checks:
+          type: object
+          required: [db, ml]
+          additionalProperties: false
+          properties:
+            db: {type: string, enum: [ok, error]}
+            ml: {type: string, enum: [ok, unavailable]}
+        model_version:
+          type: [string, "null"]
+          description: Last `model_version` reported by the ML service (pong); null in safe mode.
+
+    CrewMember:
+      type: object
+      required: [astronaut_id, name, last_seen]
+      additionalProperties: false
+      properties:
+        astronaut_id: {$ref: "#/components/schemas/AstronautId"}
+        name: {type: string, minLength: 1, maxLength: 64}
+        last_seen:
+          type: [integer, "null"]
+          description: Epoch ms of the latest reading; null if none.
+
+    Baseline:
+      type: object
+      description: All five vitals required; unknown keys rejected; JSON numbers only (wide plausibility bounds).
+      required: [hr, spo2, sbp, resp, temp]
+      additionalProperties: false
+      properties:
+        hr: {type: number, minimum: 0, maximum: 300}
+        spo2: {type: number, minimum: 0, maximum: 100}
+        sbp: {type: number, minimum: 0, maximum: 300}
+        resp: {type: number, minimum: 0, maximum: 100}
+        temp: {type: number, minimum: 20, maximum: 45}
+
+    BaselineOut:
+      type: object
+      required: [astronaut_id, baseline, updated_at, applied_to_ml]
+      additionalProperties: false
+      properties:
+        astronaut_id: {$ref: "#/components/schemas/AstronautId"}
+        baseline: {$ref: "#/components/schemas/Baseline"}
+        updated_at: {type: integer, description: Epoch ms.}
+        applied_to_ml:
+          type: boolean
+          description: |
+            true only when the ML service acknowledged `set_baseline`; false when the ML service is
+            disconnected or handshaking (D21), timed out or replied `error` (delivered on the next
+            (re)connect).
+
+    Vitals:
+      type: object
+      description: Present vitals only (null / missing vitals are omitted).
+      additionalProperties: false
+      properties:
+        hr: {type: number}
+        spo2: {type: number}
+        sbp: {type: number}
+        resp: {type: number}
+        temp: {type: number}
+
+    Triage:
+      type: string
+      enum: [green, amber, red]
+
+    LevelName:
+      type: string
+      description: CONV §5 triage level names for levels 0 / 1 / 2.
+      enum: [Rangos normales, Vigilancia, Atención inmediata]
+
+    DashboardMl:
+      type: object
+      description: Field-by-field mapping in docs/api/websockets.md §2.
+      required: [triage, label, prob, flags, level, level_name, source, mode, status, model_version, news2, shock_index]
+      additionalProperties: false
+      properties:
+        triage: {$ref: "#/components/schemas/Triage"}
+        label: {$ref: "#/components/schemas/LevelName"}
+        prob:
+          type: [number, "null"]
+          description: ML delta.confidence (2 dp) when the ML verdict is used; null otherwise.
+        flags:
+          type: object
+          description: Per present (raw, not carried-forward) vital colour.
+          additionalProperties: {$ref: "#/components/schemas/Triage"}
+        level: {type: integer, enum: [0, 1, 2]}
+        level_name: {$ref: "#/components/schemas/LevelName"}
+        source: {type: string, enum: [ml, news2]}
+        mode: {type: string, enum: [ml, safe]}
+        status:
+          type: string
+          enum: [prediction, warming_up, skipped, error, unavailable, low_confidence]
+        model_version: {type: [string, "null"]}
+        news2:
+          type: object
+          required: [total, per_vital]
+          additionalProperties: false
+          properties:
+            total: {type: integer, minimum: 0}
+            per_vital:
+              type: object
+              description: |
+                Scored vitals: present vitals plus vitals carried forward from the last value of the
+                last 10 s (D19, NEWS2 scoring only). Missing vitals with no recent value are absent.
+              additionalProperties: {type: integer, minimum: 0, maximum: 3}
+        shock_index:
+          type: [number, "null"]
+          description: hr / sbp (2 dp) of the raw reading; null when either is missing or sbp is 0.
+
+    DashboardMessage:
+      type: object
+      required: [astronaut_id, name, ts, vitals, ml]
+      additionalProperties: false
+      properties:
+        astronaut_id: {$ref: "#/components/schemas/AstronautId"}
+        name: {type: string}
+        ts: {type: integer, description: Reading time, epoch ms.}
+        vitals: {$ref: "#/components/schemas/Vitals"}
+        ml: {$ref: "#/components/schemas/DashboardMl"}

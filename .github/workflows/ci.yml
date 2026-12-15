@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 jobs:
-  test:
+  backend:
     name: Test backend
     runs-on: ubuntu-24.04
     steps:
@@ -19,29 +19,46 @@ jobs:
         with:
           python-version: "3.13"
 
-      - name: Install runtime dependencies
-        run: pip install --no-cache-dir -r requirements.txt
-
-      - name: Install test dependencies (if present)
-        run: |
-          if [ -f requirements-dev.txt ]; then
-            pip install --no-cache-dir -r requirements-dev.txt
-          fi
+      - name: Install dependencies (runtime + dev)
+        run: pip install --no-cache-dir -r requirements.txt -r requirements-dev.txt
 
       - name: Smoke check (backend app imports)
         run: python -c "from app.main import app; print(app.title)"
 
-      - name: Run tests (picked up automatically once tests/test_*.py exist)
-        run: |
-          if find tests -name 'test_*.py' | grep -q .; then
-            python -m pytest tests
-          else
-            echo "::notice::No tests found in tests/ yet; test step skipped."
-          fi
+      - name: Lint (ruff)
+        run: ruff check app tests scripts
+
+      - name: Run tests
+        run: python -m pytest tests
+
+  vitals_ml:
+    name: Test ML service (vitals_ml)
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: vitals_ml
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install CPU-only torch (same as the ML image)
+        run: pip install --no-cache-dir "torch==2.15.0" --index-url https://download.pytorch.org/whl/cpu
+
+      - name: Install ML dependencies (runtime + dev)
+        run: pip install --no-cache-dir -r requirements-dev.txt
+
+      - name: Lint (ruff, vitals_ml/pyproject.toml)
+        run: ruff check .
+
+      - name: Run tests
+        run: python -m pytest
 
   docker-build:
     name: Build images
-    needs: test
+    needs: [backend, vitals_ml]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -49,11 +66,20 @@ jobs:
       - name: Build backend image
         run: docker build -t chiron:ci -f Dockerfile .
 
-      - name: Check backend image
-        run: docker run --rm chiron:ci python -c "from app.main import app; print(app.title)"
+      - name: Check backend image (uid 10001, /data writable, app imports, pip check)
+        run: |
+          docker run --rm chiron:ci sh -c \
+            'test "$(id -u)" = 10001 && touch /data/.write-test && pip check \
+             && python -c "from app.main import app; print(app.title)"'
 
       - name: Build ML image
-        run: docker build -t chiron-ml:ci -f ml_worker/Dockerfile ml_worker
+        run: docker build -t chiron-ml:ci -f vitals_ml/Dockerfile vitals_ml
 
-      - name: Check ML image dependencies
-        run: docker run --rm chiron-ml:ci sh -c "pip check && python -c 'import autogluon.tabular; import ml_service'"
+      - name: Check ML image (pip check, service + model package import)
+        run: docker run --rm chiron-ml:ci sh -c "pip check && python -c 'import service.app, vitals_forecaster'"
+
+      - name: Build frontend image
+        run: docker build -t chiron-frontend:ci -f frontend/Dockerfile frontend
+
+      - name: Check frontend image (rendered nginx config)
+        run: docker run --rm chiron-frontend:ci nginx -t
