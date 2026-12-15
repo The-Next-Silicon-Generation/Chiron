@@ -1,30 +1,7 @@
-"""ML service tests (ml_worker/ml_service.py): /health with and without model artifacts (T4, T5)."""
+"""RETIRED (T001 I4): the ml_worker/ AutoGluon service was deleted (H1, D7, D31).
 
-import importlib
-import sys
-from pathlib import Path
-
-from fastapi.testclient import TestClient
-
-ML_WORKER = Path(__file__).resolve().parents[1] / "ml_worker"
-
-
-def load_service(monkeypatch, model_path):
-    monkeypatch.setenv("MODEL_PATH", str(model_path))
-    monkeypatch.syspath_prepend(str(ML_WORKER))
-    sys.modules.pop("ml_service", None)
-    return importlib.import_module("ml_service")
-
-
-def test_health_without_model(monkeypatch, tmp_path):
-    service = load_service(monkeypatch, tmp_path)
-    response = TestClient(service.app).get("/health")
-    assert response.status_code == 200
-    assert response.json() == {"status": "ok", "model_present": False}
-
-
-def test_health_with_model(monkeypatch, tmp_path):
-    (tmp_path / "predictor.pkl").write_bytes(b"x")
-    service = load_service(monkeypatch, tmp_path)
-    response = TestClient(service.app).get("/health")
-    assert response.json() == {"status": "ok", "model_present": True}
+These tests imported ml_worker/ml_service.py, which no longer exists. The predictive model now lives
+in vitals_ml/ and is tested by its own suite (vitals_ml/tests, D10); the backend side of the ML link is
+covered by tests/test_ml_client.py and the static infra checks in tests/test_infra_static.py.
+This file only exists until it is deleted from git (`git rm tests/test_ml_service.py`); it contains no tests.
+"""

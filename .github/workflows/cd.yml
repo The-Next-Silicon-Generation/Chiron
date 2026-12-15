@@ -35,6 +35,7 @@ jobs:
           owner="${GITHUB_REPOSITORY_OWNER,,}"
           echo "BACKEND_IMAGE=ghcr.io/${owner}/chiron" >> "$GITHUB_ENV"
           echo "ML_IMAGE=ghcr.io/${owner}/chiron-ml" >> "$GITHUB_ENV"
+          echo "FRONTEND_IMAGE=ghcr.io/${owner}/chiron-frontend" >> "$GITHUB_ENV"
           echo "TAG=sha-${SHA}" >> "$GITHUB_ENV"
 
       - name: Build and push backend image
@@ -44,7 +45,16 @@ jobs:
           docker push "$BACKEND_IMAGE:latest"
 
       - name: Build and push ML image
+        env:
+          SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
-          docker build -t "$ML_IMAGE:$TAG" -t "$ML_IMAGE:latest" -f ml_worker/Dockerfile ml_worker
+          # GIT_SHA fills the org.opencontainers.image.revision label of the ML image (D33).
+          docker build --build-arg GIT_SHA="$SHA" -t "$ML_IMAGE:$TAG" -t "$ML_IMAGE:latest" -f vitals_ml/Dockerfile vitals_ml
           docker push "$ML_IMAGE:$TAG"
           docker push "$ML_IMAGE:latest"
+
+      - name: Build and push frontend image
+        run: |
+          docker build -t "$FRONTEND_IMAGE:$TAG" -t "$FRONTEND_IMAGE:latest" -f frontend/Dockerfile frontend
+          docker push "$FRONTEND_IMAGE:$TAG"
+          docker push "$FRONTEND_IMAGE:latest"

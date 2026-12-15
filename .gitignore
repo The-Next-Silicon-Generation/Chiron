@@ -54,6 +54,7 @@ Thumbs.db
 # --- Claude Code (configuracion local por maquina, no subir) ---
 .claude/settings.local.json
 
-# --- Modelos entrenados (artefactos de AutoGluon, no subir) ---
-trained_model/
-AutogluonModels/
+# --- Datos locales de la base SQLite (volumen chiron-data / ejecuciones locales) ---
+data/
+*.db-wal
+*.db-shm

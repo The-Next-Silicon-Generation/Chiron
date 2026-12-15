@@ -1,0 +1,75 @@
+{
+  "window_delta": {
+    "hr": {
+      "watch": 0.1568,
+      "alert": 0.2822
+    },
+    "spo2": {
+      "watch": 0.0246,
+      "alert": 0.05
+    },
+    "sbp": {
+      "watch": 0.0902,
+      "alert": 0.1624
+    },
+    "resp": {
+      "watch": 0.1783,
+      "alert": 0.3209
+    },
+    "temp": {
+      "watch": 0.01,
+      "alert": 0.02
+    }
+  },
+  "session_delta": {
+    "hr": {
+      "watch": 0.15,
+      "alert": 0.3
+    },
+    "spo2": {
+      "watch": 0.03,
+      "alert": 0.07
+    },
+    "sbp": {
+      "watch": 0.1,
+      "alert": 0.2
+    },
+    "resp": {
+      "watch": 0.2,
+      "alert": 0.4
+    },
+    "temp": {
+      "watch": 0.015,
+      "alert": 0.03
+    }
+  },
+  "shock_index_delta": {
+    "watch": 0.1654,
+    "alert": 0.3
+  },
+  "persistence_steps": 5,
+  "hysteresis": 0.8,
+  "min_confidence": 0.8,
+  "alert_requires_observed": true,
+  "_calibration": {
+    "model": "models/gru_v1.pt",
+    "streams": 12,
+    "seconds": 1500,
+    "quantile": 99.5,
+    "margin": 1.2,
+    "stable_noise_floor": {
+      "window_delta.hr": 0.1306,
+      "window_delta.spo2": 0.0205,
+      "window_delta.sbp": 0.0752,
+      "window_delta.resp": 0.1486,
+      "window_delta.temp": 0.0047,
+      "session_delta.hr": 0.1099,
+      "session_delta.spo2": 0.0134,
+      "session_delta.sbp": 0.0604,
+      "session_delta.resp": 0.1319,
+      "session_delta.temp": 0.0049,
+      "shock_index_delta": 0.1378
+    },
+    "note": "Synthetic noise floor only. Clinical review pending (Laura)."
+  }
+}

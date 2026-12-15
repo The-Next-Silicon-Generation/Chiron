@@ -20,12 +20,20 @@ CLAUDE.md
 
 # Other services / not served by the backend image
 frontend
-ml_worker
-trained_model
+vitals_ml
+scripts
 
-# Build/deploy files
+# Local data and SQLite files (database lives on the chiron-data volume)
+data
+**/*.db
+**/*.db-*
+
+# Build/deploy and dev-only files
 Dockerfile
 docker-compose.yaml
+requirements-dev.txt
+ruff.toml
+.gitattributes
 
 # Media (kept in repo, human decision 3)
 **/*.mp4
@@ -38,6 +46,7 @@ docker-compose.yaml
 **/__pycache__
 **/*.py[cod]
 **/.pytest_cache
+**/.ruff_cache
 .venv
 venv
 env

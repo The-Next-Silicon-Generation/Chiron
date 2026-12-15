@@ -1,0 +1,14 @@
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+extend-exclude = ["models"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B", "S"]
+# S101 assert in tests/smoke test is intended; S310 urlopen on our own health URL;
+# S311 non-crypto RNG for synthetic data; S104 binding 0.0.0.0 inside the container;
+# S301 torch.load of our own baked-in checkpoint; E731 small lambdas.
+ignore = ["S101", "S310", "S311", "S104", "S301", "E731", "B008"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

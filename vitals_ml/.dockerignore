@@ -1,0 +1,14 @@
+**/__pycache__
+**/*.pyc
+.pytest_cache
+.ruff_cache
+.venv
+tests/
+scripts/
+*.md
+models/*.log
+models/*history.json
+models/eval_report.json
+requirements-dev.txt
+Dockerfile
+.dockerignore
